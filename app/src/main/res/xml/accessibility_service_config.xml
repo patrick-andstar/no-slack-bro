@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  【Stage 3 升级】新增 typeWindowContentChanged：
+  用于当弟弟停留在「豆包」内部切换底部 Tab（如点进“发现”频道）或刷新智能体列表时，读取屏幕控件树文字。
+  notificationTimeout="250" 配合代码内的 2000ms 防抖节流，确保老红米 CPU 零负担！
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged|typeWindowContentChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
+    android:canRetrieveWindowContent="true"
+    android:description="@string/accessibility_service_description"
+    android:notificationTimeout="250" />

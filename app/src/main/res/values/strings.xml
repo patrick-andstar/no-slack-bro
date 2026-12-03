@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">作业守卫</string>
+    <string name="accessibility_service_label">作业守卫 · 专注守护引擎</string>
+    <string name="accessibility_service_description">用于在开启「弟弟作业专注模式」期间，仅允许使用豆包等学习白名单应用、提醒豆包内娱乐摸鱼并防止未经授权卸载。妈妈日常使用期间处于静默免打扰状态，不采集任何个人隐私。</string>
+    <string name="device_admin_label">作业守卫 · 防卸载保护</string>
+    <string name="device_admin_description">开启后可防止弟弟在桌面上直接长按卸载「作业守卫」。如需卸载，请先由妈妈按指纹关闭保护。</string>
+    <string name="tile_study_mode_label">弟弟作业模式</string>
+</resources>

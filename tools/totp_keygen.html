@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>作业守卫 · 离线一次性放行码算号器</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background: #f6f8fc; color: #101828; margin: 0; padding: 24px; }
+    .card { max-width: 440px; margin: 0 auto; background: #fff; border-radius: 18px; padding: 24px; box-shadow: 0 6px 24px rgba(16,24,40,.08); }
+    h1 { font-size: 20px; margin: 0 0 8px; color: #1e5eff; }
+    p { font-size: 13px; color: #475467; line-height: 1.6; }
+    input { width: 100%; box-sizing: border-box; padding: 12px; font-size: 16px; border: 1px solid #d0d5dd; border-radius: 10px; text-transform: uppercase; letter-spacing: 1px; }
+    .code-box { margin-top: 16px; background: #f0f9ff; border-radius: 12px; padding: 14px; }
+    .row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid #e0f2fe; }
+    .row:last-child { border-bottom: none; }
+    .otp { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 22px; font-weight: 800; color: #1e5eff; letter-spacing: 2px; }
+    .timer { font-size: 12px; color: #667085; margin-top: 10px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>🔐 作业守卫 · 离线放行码算号器</h1>
+    <p>把红米手机「🤖 远程与口令」中看到的 12 位种子密钥填在下方。本页面纯本地计算，断网可用，每 5 分钟刷新一次，发给弟弟用完即废。</p>
+    <input id="secret" placeholder="输入 12 位种子密钥，例如 ABCDEFGH2345" />
+    <div class="code-box">
+      <div class="row"><span>⏳ 临时放行 15 分钟</span><span id="c15" class="otp">------</span></div>
+      <div class="row"><span>⏳ 临时放行 30 分钟</span><span id="c30" class="otp">------</span></div>
+      <div class="row"><span>🔓 彻底退出作业模式</span><span id="cexit" class="otp">------</span></div>
+    </div>
+    <div id="timer" class="timer">等待输入种子密钥...</div>
+  </div>
+  <script>
+    const STEP = 300;
+    const input = document.getElementById("secret");
+    input.value = localStorage.getItem("studyguard_totp_secret") || "";
+
+    async function computeOtp(secret, scopeTag, slice) {
+      const enc = new TextEncoder();
+      const key = await crypto.subtle.importKey(
+        "raw",
+        enc.encode(secret.trim().toUpperCase() + ":" + scopeTag),
+        { name: "HMAC", hash: "SHA-1" },
+        false,
+        ["sign"]
+      );
+      const buf = new ArrayBuffer(8);
+      const view = new DataView(buf);
+      view.setUint32(0, Math.floor(slice / 0x100000000));
+      view.setUint32(4, slice >>> 0);
+      const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, buf));
+      const offset = sig[sig.length - 1] & 0x0f;
+      const bin =
+        ((sig[offset] & 0x7f) << 24) |
+        ((sig[offset + 1] & 0xff) << 16) |
+        ((sig[offset + 2] & 0xff) << 8) |
+        (sig[offset + 3] & 0xff);
+      return String(bin % 1000000).padStart(6, "0");
+    }
+
+    async function refresh() {
+      const secret = input.value.trim().toUpperCase();
+      if (secret.length < 4) {
+        document.getElementById("c15").textContent = "------";
+        document.getElementById("c30").textContent = "------";
+        document.getElementById("cexit").textContent = "------";
+        document.getElementById("timer").textContent = "等待输入种子密钥...";
+        return;
+      }
+      localStorage.setItem("studyguard_totp_secret", secret);
+      const nowSec = Math.floor(Date.now() / 1000);
+      const slice = Math.floor(nowSec / STEP);
+      const remain = STEP - (nowSec % STEP);
+      document.getElementById("c15").textContent = await computeOtp(secret, "15m", slice);
+      document.getElementById("c30").textContent = await computeOtp(secret, "30m", slice);
+      document.getElementById("cexit").textContent = await computeOtp(secret, "exit", slice);
+      document.getElementById("timer").textContent = `当前 5 分钟窗口剩余 ${remain} 秒刷新`;
+    }
+
+    input.addEventListener("input", refresh);
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>

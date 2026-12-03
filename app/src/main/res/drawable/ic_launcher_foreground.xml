@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 简洁清晰的盾牌+对勾矢量图标，代表“作业守卫” -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,24L30,34v18c0,16.6 10.2,32.1 24,38 13.8,-5.9 24,-21.4 24,-38V34L54,24zM49.5,67L39,56.5l3.5,-3.5 7,7 16,-16 3.5,3.5L49.5,67z" />
+</vector>

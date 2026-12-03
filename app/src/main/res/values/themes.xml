@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 使用无传统标题栏的轻量系统主题，所有界面交由 Jetpack Compose 绘制 -->
+    <style name="Theme.StudyGuard" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

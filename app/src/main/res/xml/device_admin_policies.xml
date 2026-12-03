@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  【边做边学 · Stage 3 知识点 1：设备管理员策略声明】
+  这里保持空的 <uses-policies />，意思是：我们绝不向系统申请“清空手机数据”或“强制改锁屏密码”这种危险权限，
+  纯粹利用安卓系统“已激活的设备管理员应用不允许被直接卸载”这一原生保护机制！
+-->
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-policies />
+</device-admin>
