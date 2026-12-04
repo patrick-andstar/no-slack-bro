@@ -1,5 +1,7 @@
 package com.studyguard.app.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
@@ -113,16 +115,22 @@ fun HomeScreen(
     var isDeviceAdminActive by remember {
         mutableStateOf(DeviceProtectionHelper.isDeviceAdminActive(context))
     }
+    var deviceOwnerStatus by remember {
+        mutableStateOf(DeviceProtectionHelper.getDeviceOwnerStatus(context))
+    }
     var isBatteryUnrestricted by remember {
         mutableStateOf(DeviceProtectionHelper.isIgnoringBatteryOptimizations(context))
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, state.tamperGraceUntilEpochMs) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isAccessibilityEnabled = AccessibilityStatusHelper.isAccessibilityServiceEnabled(context)
                 isDeviceAdminActive = DeviceProtectionHelper.isDeviceAdminActive(context)
                 isBatteryUnrestricted = DeviceProtectionHelper.isIgnoringBatteryOptimizations(context)
+                val inGrace = System.currentTimeMillis() < state.tamperGraceUntilEpochMs
+                DeviceProtectionHelper.syncDeviceOwnerHardening(context, isInParentGrace = inGrace)
+                deviceOwnerStatus = DeviceProtectionHelper.getDeviceOwnerStatus(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -136,6 +144,8 @@ fun HomeScreen(
     var showChangePinDialog by remember { mutableStateOf(false) }
     var showWhitelistDialog by remember { mutableStateOf(false) }
     var showNightTimeDialog by remember { mutableStateOf(false) }
+    var showDeviceOwnerGuideDialog by remember { mutableStateOf(false) }
+    var showReleaseDeviceOwnerConfirmDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(autoUnlockTrigger) {
         if (autoUnlockTrigger > 0 && state.mode != GuardMode.IDLE) {
@@ -170,7 +180,9 @@ fun HomeScreen(
                 onSuccess = {
                     scope.launch {
                         guardPrefs.grantTamperSettingsGrace(durationMinutes = 2)
-                        Toast.makeText(context, "已授权！2 分钟内可前往系统设置修改或卸载", Toast.LENGTH_LONG).show()
+                        DeviceProtectionHelper.syncDeviceOwnerHardening(context, isInParentGrace = true)
+                        deviceOwnerStatus = DeviceProtectionHelper.getDeviceOwnerStatus(context)
+                        Toast.makeText(context, "已授权！2 分钟内可前往系统设置修改权限或管理应用", Toast.LENGTH_LONG).show()
                     }
                 },
                 onFallbackToPin = { reason ->
@@ -265,10 +277,52 @@ fun HomeScreen(
                 RedmiProtectionChecklistCard(
                     isAccessibilityEnabled = isAccessibilityEnabled,
                     isDeviceAdminActive = isDeviceAdminActive,
+                    deviceOwnerStatus = deviceOwnerStatus,
                     isBatteryUnrestricted = isBatteryUnrestricted,
                     tamperGraceRemainMs = (state.tamperGraceUntilEpochMs - nowMs).coerceAtLeast(0L),
                     onOpenAccessibility = { AccessibilityStatusHelper.openAccessibilitySettings(context) },
                     onActivateDeviceAdmin = { DeviceProtectionHelper.requestActivateDeviceAdmin(activity) },
+                    onOpenDeviceOwnerGuide = { showDeviceOwnerGuideDialog = true },
+                    onRequestTempGrace = {
+                        val graceAct = {
+                            scope.launch {
+                                guardPrefs.grantTamperSettingsGrace(durationMinutes = 2)
+                                DeviceProtectionHelper.syncDeviceOwnerHardening(context, isInParentGrace = true)
+                                deviceOwnerStatus = DeviceProtectionHelper.getDeviceOwnerStatus(context)
+                                Toast.makeText(context, "已放行系统设置 2 分钟，到点自动恢复锁死", Toast.LENGTH_LONG).show()
+                            }
+                            Unit
+                        }
+                        guardProtectedAction(
+                            activity = activity,
+                            state = state,
+                            requireAuthEvenInIdle = true,
+                            onAllowed = graceAct,
+                            onNeedPin = {
+                                pinDialogForTamperGrace = true
+                                pendingPinProtectedAction = graceAct
+                                pinDialogHint = "验证固定管理员密码后临时放行系统设置 2 分钟"
+                                showAdminPinDialog = true
+                            }
+                        )
+                    },
+                    onRequestReleaseDeviceOwner = {
+                        val releasePromptAct = {
+                            showReleaseDeviceOwnerConfirmDialog = true
+                        }
+                        guardProtectedAction(
+                            activity = activity,
+                            state = state,
+                            requireAuthEvenInIdle = true,
+                            onAllowed = releasePromptAct,
+                            onNeedPin = {
+                                pinDialogForTamperGrace = true
+                                pendingPinProtectedAction = releasePromptAct
+                                pinDialogHint = "解除系统级防卸载保护需验证固定管理员密码"
+                                showAdminPinDialog = true
+                            }
+                        )
+                    },
                     onRequestIgnoreBattery = { DeviceProtectionHelper.requestIgnoreBatteryOptimizations(context) },
                     onOpenMiuiAutostart = { DeviceProtectionHelper.openMiuiAutostartSettings(context) }
                 )
@@ -592,6 +646,8 @@ fun HomeScreen(
                         pendingPinProtectedAction = null
                     } else if (pinDialogForTamperGrace) {
                         guardPrefs.grantTamperSettingsGrace(durationMinutes = 2)
+                        DeviceProtectionHelper.syncDeviceOwnerHardening(context, isInParentGrace = true)
+                        deviceOwnerStatus = DeviceProtectionHelper.getDeviceOwnerStatus(context)
                         Toast.makeText(context, "管理员验证通过，2 分钟内允许修改系统设置", Toast.LENGTH_LONG).show()
                     } else {
                         GuardCoordinator.stopStudySessionAndReport(context)
@@ -677,20 +733,125 @@ fun HomeScreen(
             }
         )
     }
+
+    if (showDeviceOwnerGuideDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeviceOwnerGuideDialog = false },
+            title = { Text("👑 激活系统级防卸载 & 防强停", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "激活 Device Owner（设备所有者）后，系统底层将锁死卸载按钮、禁用「强行停止 / 清除数据」并禁止安全模式绕过。",
+                        fontSize = 13.sp,
+                        color = Color(0xFF344054)
+                    )
+                    Text(
+                        "操作步骤（只需连一次电脑）：\n" +
+                            "1. 在手机「设置 → 账号与同步」临时退出小米/Google 等已登录账号（激活成功后可立刻重新登录）；\n" +
+                            "2. 开启「USB 调试」与「USB 调试（安全设置）」，数据线连电脑；\n" +
+                            "3. 电脑终端运行下方命令（或直接运行项目里的 tools/activate_device_owner.sh）：",
+                        fontSize = 12.sp,
+                        color = Color(0xFF475467),
+                        lineHeight = 18.sp
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFFF2F4F7), RoundedCornerShape(8.dp))
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = DeviceProtectionHelper.DEVICE_OWNER_ADB_COMMAND,
+                            fontSize = 11.sp,
+                            color = Color(0xFF101828)
+                        )
+                    }
+                    Text(
+                        "提示：以后家长想卸载时，在本页点击「解除保护（准备卸载）」验证指纹或管理员密码即可一键解绑，绝不锁死手机。",
+                        fontSize = 12.sp,
+                        color = Color(0xFF027A48)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(
+                            ClipData.newPlainText(
+                                "DeviceOwnerADB",
+                                DeviceProtectionHelper.DEVICE_OWNER_ADB_COMMAND
+                            )
+                        )
+                        Toast.makeText(context, "ADB 激活命令已复制！", Toast.LENGTH_SHORT).show()
+                        showDeviceOwnerGuideDialog = false
+                    }
+                ) {
+                    Text("复制激活命令")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeviceOwnerGuideDialog = false }) {
+                    Text("关闭")
+                }
+            }
+        )
+    }
+
+    if (showReleaseDeviceOwnerConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showReleaseDeviceOwnerConfirmDialog = false },
+            title = { Text("⚠️ 确认解除系统级防卸载？", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "解除后将退出 Device Owner 设备所有者模式，恢复「卸载 / 强行停止 / 清除数据 / 安全模式」按钮。如果以后需要重新开启系统级锁死，需要再次连电脑执行 ADB 激活命令。",
+                    fontSize = 13.sp,
+                    color = Color(0xFF475467)
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val ok = DeviceProtectionHelper.releaseDeviceOwnerCompletely(context)
+                        deviceOwnerStatus = DeviceProtectionHelper.getDeviceOwnerStatus(context)
+                        isDeviceAdminActive = DeviceProtectionHelper.isDeviceAdminActive(context)
+                        showReleaseDeviceOwnerConfirmDialog = false
+                        Toast.makeText(
+                            context,
+                            if (ok) "已解除系统级保护，现在可以正常卸载本应用" else "解除失败，请重试",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD92D20))
+                ) {
+                    Text("确认解除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReleaseDeviceOwnerConfirmDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun RedmiProtectionChecklistCard(
     isAccessibilityEnabled: Boolean,
     isDeviceAdminActive: Boolean,
+    deviceOwnerStatus: DeviceProtectionHelper.DeviceOwnerStatus,
     isBatteryUnrestricted: Boolean,
     tamperGraceRemainMs: Long,
     onOpenAccessibility: () -> Unit,
     onActivateDeviceAdmin: () -> Unit,
+    onOpenDeviceOwnerGuide: () -> Unit,
+    onRequestTempGrace: () -> Unit,
+    onRequestReleaseDeviceOwner: () -> Unit,
     onRequestIgnoreBattery: () -> Unit,
     onOpenMiuiAutostart: () -> Unit
 ) {
-    val allReady = isAccessibilityEnabled && isDeviceAdminActive && isBatteryUnrestricted
+    val allReady = isAccessibilityEnabled && (isDeviceAdminActive || deviceOwnerStatus.isDeviceOwner) && isBatteryUnrestricted
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -701,10 +862,13 @@ private fun RedmiProtectionChecklistCard(
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                text = if (allReady) {
-                    "🟢 红米防护与保活三件套已全部就绪"
-                } else {
-                    "⚠️ 红米首次装机配置清单（点对应项一键开启）"
+                text = when {
+                    deviceOwnerStatus.isDeviceOwner && allReady ->
+                        "👑 系统级防卸载 + 防强停已全部锁死"
+                    allReady ->
+                        "🟢 基础防护三件套已就绪（建议升级系统级防卸载）"
+                    else ->
+                        "⚠️ 红米首次装机配置清单（点对应项一键开启）"
                 },
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
@@ -713,7 +877,7 @@ private fun RedmiProtectionChecklistCard(
 
             if (tamperGraceRemainMs > 0L) {
                 Text(
-                    text = "🔓 家长设置修改宽限期剩余 ${tamperGraceRemainMs / 1000L} 秒",
+                    text = "🔓 家长设置修改宽限期剩余 ${tamperGraceRemainMs / 1000L} 秒（到期后自动锁回）",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color(0xFF1E5EFF)
@@ -727,8 +891,8 @@ private fun RedmiProtectionChecklistCard(
                 onClick = onOpenAccessibility
             )
             ChecklistItemRow(
-                title = "2. 设备管理员（禁止桌面长按卸载）",
-                isDone = isDeviceAdminActive,
+                title = "2. 设备管理员（基础防桌面卸载）",
+                isDone = isDeviceAdminActive || deviceOwnerStatus.isDeviceOwner,
                 actionLabel = "一键激活",
                 onClick = onActivateDeviceAdmin
             )
@@ -738,6 +902,38 @@ private fun RedmiProtectionChecklistCard(
                 actionLabel = "一键放行",
                 onClick = onRequestIgnoreBattery
             )
+            ChecklistItemRow(
+                title = if (deviceOwnerStatus.isDeviceOwner) {
+                    "4. 系统级防卸载 & 防强停（Device Owner 已激活）"
+                } else {
+                    "4. 系统级防卸载 & 防强停（最强权限 · 需 ADB 激活）"
+                },
+                isDone = deviceOwnerStatus.isDeviceOwner,
+                actionLabel = "激活指南",
+                onClick = onOpenDeviceOwnerGuide
+            )
+
+            if (deviceOwnerStatus.isDeviceOwner) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onRequestTempGrace,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("🔓 放行设置 2 分钟", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onRequestReleaseDeviceOwner,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("解除保护（卸载）", fontSize = 12.sp, color = Color(0xFFD92D20))
+                    }
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

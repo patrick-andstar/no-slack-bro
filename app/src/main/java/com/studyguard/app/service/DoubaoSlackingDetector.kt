@@ -198,12 +198,46 @@ object DoubaoSlackingDetector {
         return result
     }
 
+    private val SETTINGS_AND_SECURITY_PACKAGES = setOf(
+        "com.android.settings",
+        "com.miui.securitycenter",
+        "com.lbe.security.miui",
+        "com.coloros.safecenter",
+        "com.oplus.appdetail",
+        "com.vivo.abe"
+    )
+
+    private val PACKAGE_INSTALLER_PACKAGES = setOf(
+        "com.miui.packageinstaller",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.samsung.android.packageinstaller"
+    )
+
+    private val LAUNCHER_PACKAGES = setOf(
+        "com.miui.home",
+        "com.mi.android.globallauncher",
+        "com.android.launcher3",
+        "com.huawei.android.launcher",
+        "com.oppo.launcher",
+        "com.bbk.launcher2",
+        "com.sec.android.app.launcher"
+    )
+
+    fun isTamperWatchPackage(packageName: String?): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        return packageName in SETTINGS_AND_SECURITY_PACKAGES ||
+            packageName in PACKAGE_INSTALLER_PACKAGES ||
+            packageName in LAUNCHER_PACKAGES ||
+            packageName.contains("packageinstaller", ignoreCase = true)
+    }
+
     fun isTamperingWithStudyGuardSettings(
         packageName: String?,
         className: String?,
         nodes: List<UiNodeText>
     ): Boolean {
-        if (packageName != "com.android.settings" && packageName != "com.miui.securitycenter") {
+        if (!isTamperWatchPackage(packageName)) {
             return false
         }
 
@@ -214,7 +248,7 @@ object DoubaoSlackingDetector {
             return false
         }
 
-        val allTexts = nodes.map { it.text }
+        val allTexts = nodes.map { it.text }.filter { it.isNotBlank() }
         val mentionsOurApp = allTexts.any {
             it.contains("作业守卫") || it.contains("com.studyguard.app")
         }
@@ -227,11 +261,45 @@ object DoubaoSlackingDetector {
         }
 
         val sanitizedTexts = allTexts.map { it.replace("防卸载", "").replace("如需卸载", "") }
+
+        // 1. 桌面长按卸载弹窗 / 卸载快捷菜单：严格限定为针对本应用的弹窗，避免误拦妈妈在桌面卸载其他 App
+        if (packageName in LAUNCHER_PACKAGES) {
+            val directSelfUninstallPrompt = sanitizedTexts.any { text ->
+                (text.contains("作业守卫") || text.contains("com.studyguard.app")) &&
+                    (text.contains("卸载") || text.contains("删除") || text.contains("停用") || text.contains("设备管理"))
+            }
+            val focusedUninstallDialog = allTexts.size <= 16 && sanitizedTexts.any { text ->
+                text.contains("卸载") || text.contains("删除应用") || text.contains("彻底删除") || text.contains("取消激活")
+            }
+            return directSelfUninstallPrompt || focusedUninstallDialog
+        }
+
+        // 2. 系统包安装卸载器弹窗（桌面长按点卸载后弹出的系统确认框）：放行正常安装/更新，拦截一切卸载动作
+        if (packageName in PACKAGE_INSTALLER_PACKAGES ||
+            packageName?.contains("packageinstaller", ignoreCase = true) == true
+        ) {
+            val isInstallOnly = sanitizedTexts.any { it.contains("安装") || it.contains("更新") } &&
+                sanitizedTexts.none { it.contains("卸载") || it.contains("删除") || it.contains("取消激活") }
+            if (isInstallOnly) return false
+
+            return sanitizedTexts.any { text ->
+                text.contains("卸载") ||
+                    text.contains("删除") ||
+                    text.contains("停用") ||
+                    text.contains("取消激活") ||
+                    text.contains("解除激活")
+            }
+        }
+
+        // 3. 系统设置 / 小米手机管家 / 权限管理
         val dangerActionWords = listOf(
             "强行停止",
             "结束运行",
+            "停止服务",
+            "关闭服务",
             "清除数据",
             "卸载",
+            "停用",
             "取消激活",
             "解除激活"
         )

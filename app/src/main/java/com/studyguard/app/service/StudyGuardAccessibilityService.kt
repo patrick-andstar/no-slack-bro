@@ -52,6 +52,8 @@ class StudyGuardAccessibilityService : AccessibilityService() {
     private var lastSlackingReason: String = ""
     private var lastSlackingRecordElapsedMs: Long = 0L
 
+    private var lastSyncedGraceState: Boolean? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         serviceConnectedElapsedMs = SystemClock.elapsedRealtime()
@@ -65,6 +67,8 @@ class StudyGuardAccessibilityService : AccessibilityService() {
         serviceScope.launch {
             guardPrefs.stateFlow.collectLatest { snapshot ->
                 currentSnapshot = snapshot
+                val isInGrace = System.currentTimeMillis() < snapshot.tamperGraceUntilEpochMs
+                syncDeviceOwnerLockIfChanged(isInGrace)
                 if (snapshot.mode == GuardMode.IDLE) {
                     overlayManager.dismiss()
                     GuardForegroundService.stop(applicationContext)
@@ -77,12 +81,15 @@ class StudyGuardAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 每 2 秒精准计量弟弟在「豆包」前台亮屏停留秒数
+        // 每 2 秒精准计量弟弟在「豆包」前台亮屏停留秒数，并在家长宽限期到期时自动恢复 Device Owner 系统锁
         serviceScope.launch {
             val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
             while (isActive) {
                 delay(2000L)
                 val snap = currentSnapshot
+                val isInGrace = System.currentTimeMillis() < snap.tamperGraceUntilEpochMs
+                syncDeviceOwnerLockIfChanged(isInGrace)
+
                 if (snap.mode == GuardMode.STUDY_LOCKED && powerManager?.isInteractive == true) {
                     val activePkg = try {
                         rootInActiveWindow?.packageName?.toString()
@@ -96,6 +103,12 @@ class StudyGuardAccessibilityService : AccessibilityService() {
                 }
             }
         }
+    }
+
+    private fun syncDeviceOwnerLockIfChanged(isInParentGrace: Boolean) {
+        if (lastSyncedGraceState == isInParentGrace) return
+        lastSyncedGraceState = isInParentGrace
+        DeviceProtectionHelper.syncDeviceOwnerHardening(applicationContext, isInParentGrace)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -124,17 +137,33 @@ class StudyGuardAccessibilityService : AccessibilityService() {
             currentForegroundPkg = eventPkg
         }
 
-        // 2. 自身防篡改常驻保护
+        // 2. 自身防篡改与防卸载常驻保护（含系统设置、小米手机管家、系统卸载器与桌面长按卸载弹窗）
         val isPastStartupGrace = (nowElapsedMs - serviceConnectedElapsedMs) > 5000L
         val isInParentTamperGrace = nowWallMs < snapshot.tamperGraceUntilEpochMs
         if (snapshot.hasAdminPin && snapshot.selfTamperProtection &&
             isPastStartupGrace && !isInParentTamperGrace
         ) {
-            if (eventPkg == "com.android.settings" || eventPkg == "com.miui.securitycenter") {
-                val nodes = DoubaoSlackingDetector.extractNodesFromWindow(rootInActiveWindow)
-                if (DoubaoSlackingDetector.isTamperingWithStudyGuardSettings(eventPkg, eventClass, nodes)) {
+            if (DoubaoSlackingDetector.isTamperWatchPackage(eventPkg)) {
+                val activeNodes = DoubaoSlackingDetector.extractNodesFromWindow(rootInActiveWindow)
+                if (DoubaoSlackingDetector.isTamperingWithStudyGuardSettings(eventPkg, eventClass, activeNodes)) {
                     interceptTamperAttempt(snapshot)
                     return
+                }
+                val sourceRoot = try {
+                    var cursor = event.source
+                    while (cursor?.parent != null) {
+                        cursor = cursor.parent
+                    }
+                    cursor
+                } catch (_: Exception) {
+                    null
+                }
+                if (sourceRoot != null && sourceRoot != rootInActiveWindow) {
+                    val sourceNodes = DoubaoSlackingDetector.extractNodesFromWindow(sourceRoot)
+                    if (DoubaoSlackingDetector.isTamperingWithStudyGuardSettings(eventPkg, eventClass, sourceNodes)) {
+                        interceptTamperAttempt(snapshot)
+                        return
+                    }
                 }
             }
         }

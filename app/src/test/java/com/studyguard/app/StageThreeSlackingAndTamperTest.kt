@@ -104,4 +104,64 @@ class StageThreeSlackingAndTamperTest {
             )
         )
     }
+
+    @Test
+    fun tamperDetector_blocksDesktopAndPackageInstallerUninstall_withoutFalsePositives() {
+        // 1. 桌面长按「作业守卫」弹出卸载确认框 -> 必须拦截！
+        val miuiHomeUninstallDialog = listOf(
+            UiNodeText("要卸载“作业守卫”吗？"),
+            UiNodeText("取消"),
+            UiNodeText("卸载")
+        )
+        assertTrue(
+            DoubaoSlackingDetector.isTamperingWithStudyGuardSettings(
+                packageName = "com.miui.home",
+                className = "android.app.AlertDialog",
+                nodes = miuiHomeUninstallDialog
+            )
+        )
+
+        // 2. 正常桌面网格（同时有作业守卫图标和很多其他图标），长按卸载其他 App -> 不应误拦！
+        val normalHomeGridWithManyApps = (1..20).map { UiNodeText("应用$it") } + listOf(
+            UiNodeText("作业守卫"),
+            UiNodeText("卸载")
+        )
+        assertFalse(
+            DoubaoSlackingDetector.isTamperingWithStudyGuardSettings(
+                packageName = "com.miui.home",
+                className = "com.miui.home.launcher.Launcher",
+                nodes = normalHomeGridWithManyApps
+            )
+        )
+
+        // 3. 系统包卸载器确认卸载「作业守卫」 -> 必须拦截！
+        val packageInstallerUninstall = listOf(
+            UiNodeText("作业守卫"),
+            UiNodeText("是否卸载此应用？"),
+            UiNodeText("取消"),
+            UiNodeText("确定")
+        )
+        assertTrue(
+            DoubaoSlackingDetector.isTamperingWithStudyGuardSettings(
+                packageName = "com.miui.packageinstaller",
+                className = "com.android.packageinstaller.UninstallerActivity",
+                nodes = packageInstallerUninstall
+            )
+        )
+
+        // 4. 系统包安装器正常覆盖更新「作业守卫」 -> 放行！
+        val packageInstallerUpdate = listOf(
+            UiNodeText("作业守卫"),
+            UiNodeText("是否更新此应用？"),
+            UiNodeText("取消"),
+            UiNodeText("安装")
+        )
+        assertFalse(
+            DoubaoSlackingDetector.isTamperingWithStudyGuardSettings(
+                packageName = "com.miui.packageinstaller",
+                className = "com.android.packageinstaller.PackageInstallerActivity",
+                nodes = packageInstallerUpdate
+            )
+        )
+    }
 }
